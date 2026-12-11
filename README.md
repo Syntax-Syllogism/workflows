@@ -44,6 +44,53 @@ enough:
 The job is guarded by `github.repository == inputs.public_repo`, so the same
 caller workflow is a no-op when it runs on a private mirror.
 
+## `choose-runner.yml`
+
+Decides once per run whether jobs go to the org's local self-hosted runners
+(runner group `local-ci`, label `ss-local`, private repositories only) or to a
+GitHub-hosted runner. Self-hosted is chosen only when at least `min_idle`
+matching runners are **online and idle**; any API failure falls back to hosted
+and emits a `::warning::` so an expired token is visible.
+
+```yaml
+jobs:
+  choose-runner:
+    uses: Syntax-Syllogism/workflows/.github/workflows/choose-runner.yml@workflows/v1
+    secrets: inherit
+
+  ci:
+    needs: choose-runner
+    runs-on: ${{ fromJSON(needs.choose-runner.outputs.runs-on) }}
+    timeout-minutes: 30
+
+  # Matrix jobs: route only the Linux leg. A non-empty JSON array is truthy, so
+  # `&&`/`||` picks the self-hosted labels for ubuntu and matrix.os otherwise.
+  test:
+    needs: choose-runner
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ (matrix.os == 'ubuntu-latest' && fromJSON(needs.choose-runner.outputs.runs-on)) || matrix.os }}
+```
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `labels` | `["self-hosted", "ss-local"]` | JSON label set for the self-hosted choice. |
+| `fallback` | `ubuntu-latest` | Hosted label otherwise. |
+| `min_idle` | `1` | Idle matching runners required. |
+| `check_runs_on` | `ubuntu-slim` | Hosted runner that runs the check itself. |
+
+Outputs: `runs-on` (JSON, pass through `fromJSON`) and `self-hosted`
+(`'true'`/`'false'`) for steps that differ between the two.
+
+| Secret / variable | Purpose |
+| --- | --- |
+| `RUNNER_CHECK_TOKEN` (org secret, Actions **and** Dependabot) | Fine-grained PAT, org permission *Self-hosted runners: Read-only*. |
+| `SS_SELF_HOSTED` (org variable) | Kill switch: anything but `true` forces hosted without calling the API. |
+
+The runner host itself (image, compose file, setup) lives in
+`Syntax-Syllogism/tooling` under `runner/`.
+
 ## Versioning
 
 Consumers pin the moving major tag, never `master`:

@@ -1,0 +1,120 @@
+# Pick the org's local self-hosted runners when one is free, else GitHub-hosted.
+#
+# Callers:
+#   jobs:
+#     choose-runner:
+#       uses: Syntax-Syllogism/workflows/.github/workflows/choose-runner.yml@workflows/v1
+#       secrets: inherit
+#     build:
+#       needs: choose-runner
+#       runs-on: ${{ fromJSON(needs.choose-runner.outputs.runs-on) }}
+#
+# Decision (once per workflow run):
+#   - org/repo variable SS_SELF_HOSTED != 'true'  -> hosted (kill switch)
+#   - RUNNER_CHECK_TOKEN unavailable (fork PR, unset) -> hosted
+#   - org runners API error                        -> hosted + ::warning:: (never silent)
+#   - >= min_idle runners online, idle, carrying every label in `labels` -> self-hosted
+#   - otherwise                                    -> hosted
+#
+# RUNNER_CHECK_TOKEN: fine-grained PAT, resource owner = the org, org permission
+# "Self-hosted runners: Read-only". Set it as an org secret for Actions AND
+# Dependabot so Dependabot PRs can use the local runners too.
+name: Choose runner
+
+on:
+  workflow_call:
+    inputs:
+      labels:
+        description: JSON array of runner labels to target when self-hosted is chosen.
+        type: string
+        default: '["self-hosted", "ss-local"]'
+      fallback:
+        description: GitHub-hosted runner label used otherwise.
+        type: string
+        default: ubuntu-latest
+      min_idle:
+        description: Minimum number of idle matching runners required to choose self-hosted.
+        type: number
+        default: 1
+      check_runs_on:
+        description: Hosted runner that performs the check itself.
+        type: string
+        default: ubuntu-slim
+    secrets:
+      RUNNER_CHECK_TOKEN:
+        required: false
+    outputs:
+      runs-on:
+        description: JSON for `runs-on` - use `fromJSON(needs.<job>.outputs.runs-on)`.
+        value: ${{ jobs.choose.outputs.runs-on }}
+      self-hosted:
+        description: "'true' when the self-hosted label set was chosen, else 'false'."
+        value: ${{ jobs.choose.outputs.self-hosted }}
+
+permissions: {}
+
+jobs:
+  choose:
+    name: Choose runner
+    runs-on: ${{ inputs.check_runs_on }}
+    timeout-minutes: 2
+    outputs:
+      runs-on: ${{ steps.check.outputs.runs-on }}
+      self-hosted: ${{ steps.check.outputs.self-hosted }}
+    steps:
+      - name: Check for an idle self-hosted runner
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.RUNNER_CHECK_TOKEN }}
+          ENABLED: ${{ vars.SS_SELF_HOSTED }}
+          OWNER: ${{ github.repository_owner }}
+          LABELS: ${{ inputs.labels }}
+          FALLBACK: ${{ inputs.fallback }}
+          MIN_IDLE: ${{ inputs.min_idle }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.fork || false }}
+        run: |
+          hosted() {
+            echo "runs-on=$(jq -cn --arg f "$FALLBACK" '$f')" >> "$GITHUB_OUTPUT"
+            echo "self-hosted=false" >> "$GITHUB_OUTPUT"
+            echo "Using GitHub-hosted runner ($FALLBACK): $1" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+
+          if [ "$ENABLED" != "true" ]; then
+            echo "::notice::Self-hosted runners disabled (SS_SELF_HOSTED='$ENABLED')."
+            hosted "SS_SELF_HOSTED is not 'true'"
+          fi
+          if [ -z "$GH_TOKEN" ]; then
+            if [ "$IS_FORK" = "true" ]; then
+              hosted "fork pull request (no secrets)"
+            fi
+            echo "::warning::RUNNER_CHECK_TOKEN is not available to this run; using $FALLBACK."
+            hosted "RUNNER_CHECK_TOKEN missing"
+          fi
+
+          body="$RUNNER_TEMP/runners.json"
+          code=$(curl -sS -o "$body" -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/orgs/$OWNER/actions/runners?per_page=100") || code="curl-error"
+          if [ "$code" != "200" ]; then
+            msg=$(jq -r '.message? // empty' "$body" 2>/dev/null || true)
+            echo "::warning::Runner check failed (HTTP $code${msg:+: $msg}). Is RUNNER_CHECK_TOKEN expired or missing 'Self-hosted runners: Read'? Using $FALLBACK."
+            hosted "runner API returned $code"
+          fi
+
+          read -r online idle < <(jq -r --argjson want "$LABELS" '
+            [.runners[]
+              | select(.status == "online")
+              | select((.labels | map(.name)) as $have | all($want[]; . as $w | $have | index($w)))]
+            | "\(length) \(map(select(.busy | not)) | length)"' "$body")
+          echo "Matching runners online: $online, idle: $idle (need $MIN_IDLE idle)."
+
+          if [ "$idle" -ge "$MIN_IDLE" ]; then
+            echo "runs-on=$(jq -c . <<< "$LABELS")" >> "$GITHUB_OUTPUT"
+            echo "self-hosted=true" >> "$GITHUB_OUTPUT"
+            echo "Using self-hosted runner $LABELS ($idle idle of $online online)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            hosted "$idle idle of $online online matching runners"
+          fi
