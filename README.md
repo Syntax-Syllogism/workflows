@@ -46,17 +46,23 @@ caller workflow is a no-op when it runs on a private mirror.
 
 ## `choose-runner.yml`
 
-Decides once per run whether jobs go to the org's local self-hosted runners
-(runner group `local-ci`, label `ss-local`, private repositories only) or to a
-GitHub-hosted runner. Self-hosted is chosen only when at least `min_idle`
-matching runners are **online and idle**; any API failure falls back to hosted
-and emits a `::warning::` so an expired token is visible.
+Decides once per run whether eligible private runs go to organization-managed
+self-hosted runners or to a GitHub-hosted runner. Eligibility is limited to private pushes, manual
+dispatches, and verified same-repository `pull_request` events. Public
+repositories, fork or unverifiable PRs, `pull_request_target`, and other events
+always use the fixed `ubuntu-latest` fallback without receiving the runner
+token or calling the API. The checker itself always runs on `ubuntu-slim`.
+For eligible runs, self-hosted is chosen only when at least `min_idle`
+matching runners are **online and idle**; API failures use the configured
+fallback and emit a warning.
 
 ```yaml
 jobs:
   choose-runner:
-    uses: Syntax-Syllogism/workflows/.github/workflows/choose-runner.yml@workflows/v1
-    secrets: inherit
+    # Replace <full-commit-sha> with the immutable commit for workflows/v2.
+    uses: Syntax-Syllogism/workflows/.github/workflows/choose-runner.yml@<full-commit-sha> # workflows/v2
+    secrets:
+      RUNNER_CHECK_TOKEN: ${{ secrets.RUNNER_CHECK_TOKEN }}
 
   ci:
     needs: choose-runner
@@ -76,28 +82,24 @@ jobs:
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `labels` | `["self-hosted", "ss-local"]` | JSON label set for the self-hosted choice. |
-| `fallback` | `ubuntu-latest` | Hosted label otherwise. |
+| `fallback` | `ubuntu-latest` | Hosted label otherwise for eligible events. Ineligible events always use fixed `ubuntu-latest`. |
 | `min_idle` | `1` | Idle matching runners required. |
-| `check_runs_on` | `ubuntu-slim` | Hosted runner that runs the check itself. |
 
 Outputs: `runs-on` (JSON, pass through `fromJSON`) and `self-hosted`
 (`'true'`/`'false'`) for steps that differ between the two.
 
-| Secret / variable | Purpose |
-| --- | --- |
-| `RUNNER_CHECK_TOKEN` (org secret, Actions **and** Dependabot) | Fine-grained PAT, org permission *Self-hosted runners: Read-only*. |
-| `SS_SELF_HOSTED` (org variable) | Kill switch: anything but `true` forces hosted without calling the API. |
-
-The runner host itself (image, compose file, setup) lives in
-`Syntax-Syllogism/tooling` under `runner/`.
+The optional `RUNNER_CHECK_TOKEN` secret is used only for eligible events. If
+it is unavailable, or if the runner check fails, the workflow uses the
+configured hosted fallback.
 
 ## Versioning
 
-Consumers pin the moving major tag, never `master`:
+Consumers pin the full commit SHA for `workflows/v2` and include a version
+comment, never a mutable tag or `master`:
 
 ```yaml
-uses: Syntax-Syllogism/workflows/.github/workflows/docs-publish.yml@workflows/v1
+uses: Syntax-Syllogism/workflows/.github/workflows/choose-runner.yml@<full-commit-sha> # workflows/v2
 ```
 
-Re-point `workflows/v1` for backward-compatible changes. Cut `workflows/v2`
-for any change to the inputs or secrets contract.
+The `workflows/v1` tag remains available for rollback. Consumers of v2 should
+map only `RUNNER_CHECK_TOKEN` explicitly instead of using `secrets: inherit`.

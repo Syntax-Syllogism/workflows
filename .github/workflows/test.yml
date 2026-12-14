@@ -1,0 +1,17 @@
+name: Test reusable workflows
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions: {}
+
+jobs:
+  choose-runner-cases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run chooser decision cases
+        run: bash tests/choose-runner/run-cases.sh
