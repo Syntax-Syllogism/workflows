@@ -53,7 +53,11 @@ jobs:
           eligible=false
           if [ "$VISIBILITY" = private ]; then
             case "$EVENT_NAME" in
-              push|workflow_dispatch) eligible=true ;;
+              push|workflow_dispatch)
+                if [ -n "$REPOSITORY" ]; then
+                  eligible=true
+                fi
+                ;;
               pull_request)
                 if [ -n "$REPOSITORY" ] && [ "$BASE_REPOSITORY" = "$REPOSITORY" ] \
                   && [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [ "$IS_FORK" = false ]; then
