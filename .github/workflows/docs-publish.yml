@@ -21,15 +21,13 @@ on:
         required: true
       PACKAGES_READ_TOKEN:
         description: >-
-          Token with read:packages for the @syntax-syllogism scope. The
-          per-repository GITHUB_TOKEN cannot read packages published from
-          another repository, so the docs theme install needs an org-wide
-          token rather than the job's own credentials.
-        required: true
+          Unused. The docs theme is on the public npm registry, so installs
+          need no credentials. Still accepted so callers that pass it keep
+          working.
+        required: false
 
 permissions:
   contents: read
-  packages: read
 
 concurrency:
   group: docs-publish-${{ inputs.site_repo }}
@@ -69,8 +67,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          registry-url: https://npm.pkg.github.com
-          scope: '@syntax-syllogism'
           # Empty `cache` disables caching, for repos with no root lockfile.
           cache: ${{ steps.root.outputs.manager }}
           cache-dependency-path: ${{ steps.root.outputs.lockfile }}
@@ -78,13 +74,9 @@ jobs:
       - name: Install root dependencies
         if: steps.root.outputs.manager != ''
         run: ${{ steps.root.outputs.manager == 'yarn' && 'yarn install --frozen-lockfile' || 'npm ci' }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
 
       - run: npm ci
         working-directory: docs-site
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
 
       - run: npm run build
         working-directory: docs-site
