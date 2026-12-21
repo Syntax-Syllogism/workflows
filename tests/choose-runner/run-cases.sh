@@ -47,15 +47,19 @@ run_gate() {
     grep -qx 'eligible=false' "$tmp/output"
     grep -qx 'runs-on="ubuntu-latest"' "$tmp/output"
     grep -qx 'self-hosted=false' "$tmp/output"
+    grep -qx 'windows-runs-on="windows-latest"' "$tmp/output"
+    grep -qx 'windows-self-hosted=false' "$tmp/output"
   fi
 }
 
 run_check() {
   local enabled=$1 token=$2 code=$3 json=$4 expected=$5 fallback=${6:-ubuntu-latest}
+  local win_expected=${7:-'"windows-latest"'} win_fallback=${8:-windows-latest}
   printf '%s\n' "$json" > "$tmp/fixture.json"
   : > "$tmp/check-output"; : > "$tmp/check-summary"
   ENABLED=$enabled GH_TOKEN=$token HTTP_CODE=$code RUNNER_JSON="$tmp/fixture.json" \
     OWNER=acme LABELS='["self-hosted","ss-local"]' FALLBACK=$fallback MIN_IDLE=1 \
+    WINDOWS_LABELS='["self-hosted","ss-win"]' WINDOWS_FALLBACK=$win_fallback WINDOWS_MIN_IDLE=1 \
     RUNNER_TEMP="$tmp" GITHUB_OUTPUT="$tmp/check-output" \
     GITHUB_STEP_SUMMARY="$tmp/check-summary" CURL_CALLS="$tmp/curl-calls" PATH="$tmp/bin:$PATH" \
     bash "$tmp/check.sh" >/dev/null
@@ -64,6 +68,12 @@ run_check() {
     grep -qx 'self-hosted=true' "$tmp/check-output"
   else
     grep -qx 'self-hosted=false' "$tmp/check-output"
+  fi
+  grep -Fqx "windows-runs-on=$win_expected" "$tmp/check-output"
+  if [[ $win_expected == \[* ]]; then
+    grep -qx 'windows-self-hosted=true' "$tmp/check-output"
+  else
+    grep -qx 'windows-self-hosted=false' "$tmp/check-output"
   fi
 }
 
@@ -84,6 +94,8 @@ run_workflow_case() {
   if [ "$event" = pull_request ] && [ "$fork" = true ]; then
     grep -qx 'runs-on="ubuntu-latest"' "$tmp/output"
     grep -qx 'self-hosted=false' "$tmp/output"
+    grep -qx 'windows-runs-on="windows-latest"' "$tmp/output"
+    grep -qx 'windows-self-hosted=false' "$tmp/output"
     test ! -s "$tmp/curl-calls"
   fi
 }
@@ -103,12 +115,14 @@ run_gate pull_request public acme/repo acme/repo acme/repo false hosted
 run_gate pull_request_target private acme/repo acme/repo acme/repo false hosted
 run_gate push public acme/repo '' '' '' hosted
 run_gate schedule private acme/repo '' '' '' hosted
-run_check true token 200 '{"runners":[{"status":"online","busy":false,"labels":[{"name":"self-hosted"},{"name":"ss-local"}]}]}' '["self-hosted","ss-local"]'
-run_check true token 200 '{"runners":[{"status":"online","busy":true,"labels":[{"name":"self-hosted"},{"name":"ss-local"}]}]}' '"ubuntu-latest"'
-run_check false token 200 '{"runners":[]}' '"ubuntu-latest"'
-run_check true '' 200 '{"runners":[]}' '"ubuntu-latest"'
-run_check true token 500 '{"message":"failure"}' '"ubuntu-latest"'
-run_check true token 200 '{"runners":[]}' '"custom-hosted"' 'custom-hosted'
+run_check true token 200 '{"runners":[{"status":"online","busy":false,"labels":[{"name":"self-hosted"},{"name":"ss-local"}]}]}' '["self-hosted","ss-local"]' ubuntu-latest '"windows-latest"'
+run_check true token 200 '{"runners":[{"status":"online","busy":false,"labels":[{"name":"self-hosted"},{"name":"ss-win"}]}]}' '"ubuntu-latest"' ubuntu-latest '["self-hosted","ss-win"]'
+run_check true token 200 '{"runners":[{"status":"online","busy":false,"labels":[{"name":"self-hosted"},{"name":"ss-local"}]},{"status":"online","busy":false,"labels":[{"name":"self-hosted"},{"name":"ss-win"}]}]}' '["self-hosted","ss-local"]' ubuntu-latest '["self-hosted","ss-win"]'
+run_check true token 200 '{"runners":[{"status":"online","busy":true,"labels":[{"name":"self-hosted"},{"name":"ss-local"}]}]}' '"ubuntu-latest"' ubuntu-latest '"windows-latest"'
+run_check false token 200 '{"runners":[]}' '"ubuntu-latest"' ubuntu-latest '"windows-latest"'
+run_check true '' 200 '{"runners":[]}' '"ubuntu-latest"' ubuntu-latest '"windows-latest"'
+run_check true token 500 '{"message":"failure"}' '"ubuntu-latest"' ubuntu-latest '"windows-latest"'
+run_check true token 200 '{"runners":[]}' '"custom-hosted"' 'custom-hosted' '"custom-win"' 'custom-win'
 
 # An ineligible fork with a token and hostile fallback/label overrides must
 # retain fixed hosted outputs and never enter the mocked API step.

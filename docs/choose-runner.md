@@ -16,34 +16,40 @@ Only these events in a private repository are eligible for the runner check:
   current repository and GitHub reports the head as not a fork
 
 All other events, public repositories, and unverifiable pull requests go
-directly to the fixed `ubuntu-latest` fallback. They do not receive
-`RUNNER_CHECK_TOKEN`, and the workflow does not call the runner API for them.
+directly to the fixed `ubuntu-latest` / `windows-latest` fallbacks. They do not
+receive `RUNNER_CHECK_TOKEN`, and the workflow does not call the runner API for
+them.
 
 For eligible events, `SS_SELF_HOSTED` must equal `true`, the optional token
 must be available, and the organization runner API must return successfully.
-Otherwise, the workflow uses the configured `fallback`; disabled runners,
-missing credentials, and API failures produce a hosted selection. API failures
-emit a warning. The default self-hosted labels are `self-hosted` and
-`ss-local`, and at least `min_idle` matching runners must be online and idle.
+Otherwise, the workflow uses the configured `fallback` and `windows_fallback`;
+disabled runners, missing credentials, and API failures produce hosted
+selections. API failures emit a warning. The default self-hosted labels are
+`self-hosted` + `ss-local` for Linux and `self-hosted` + `ss-win` for Windows,
+evaluated from a single runner API response.
 
 ## Calling workflow
 
-Pin v2 to its full commit SHA. Map only the required secret explicitly rather
+Pin to a full commit SHA. Map only the required secret explicitly rather
 than inheriting every caller secret:
 
 ```yaml
 jobs:
   choose-runner:
-    uses: Syntax-Syllogism/workflows/.github/workflows/choose-runner.yml@<full-commit-sha> # workflows/v2
+    uses: Syntax-Syllogism/workflows/.github/workflows/choose-runner.yml@<full-commit-sha> # workflows/v4
     secrets:
       RUNNER_CHECK_TOKEN: ${{ secrets.RUNNER_CHECK_TOKEN }}
 
   ci:
     needs: choose-runner
     runs-on: ${{ fromJSON(needs.choose-runner.outputs.runs-on) }}
+
+  windows:
+    needs: choose-runner
+    runs-on: ${{ fromJSON(needs.choose-runner.outputs.windows-runs-on) }}
 ```
 
-For a matrix that should route only its Linux leg to the selected runner:
+For a matrix that routes both Linux and Windows legs to local runners when idle:
 
 ```yaml
 test:
@@ -51,19 +57,23 @@ test:
   strategy:
     matrix:
       os: [ubuntu-latest, windows-latest]
-  runs-on: ${{ (matrix.os == 'ubuntu-latest' && fromJSON(needs.choose-runner.outputs.runs-on)) || matrix.os }}
+  runs-on: ${{ (matrix.os == 'ubuntu-latest' && fromJSON(needs.choose-runner.outputs.runs-on)) || (matrix.os == 'windows-latest' && fromJSON(needs.choose-runner.outputs.windows-runs-on)) || matrix.os }}
 ```
 
 ## Inputs and outputs
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `labels` | `["self-hosted", "ss-local"]` | JSON label set required for the self-hosted choice. |
-| `fallback` | `ubuntu-latest` | Hosted runner for eligible events when self-hosted cannot be selected. Ineligible events always use fixed `ubuntu-latest`. |
-| `min_idle` | `1` | Minimum number of matching online and idle runners required. |
+| `labels` | `["self-hosted", "ss-local"]` | JSON label set required for the Linux self-hosted choice. |
+| `fallback` | `ubuntu-latest` | Hosted Linux runner for eligible events when self-hosted cannot be selected. Ineligible events always use fixed `ubuntu-latest`. |
+| `min_idle` | `1` | Minimum number of matching online and idle Linux runners required. |
+| `windows_labels` | `["self-hosted", "ss-win"]` | JSON label set required for the Windows self-hosted choice. |
+| `windows_fallback` | `windows-latest` | Hosted Windows runner for eligible events when self-hosted cannot be selected. Ineligible events always use fixed `windows-latest`. |
+| `windows_min_idle` | `1` | Minimum number of matching online and idle Windows runners required. |
 
-The `runs-on` output is JSON and should be passed through `fromJSON`. The
-`self-hosted` output is the string `'true'` or `'false'` for conditional steps.
+The `runs-on` and `windows-runs-on` outputs are JSON and should be passed
+through `fromJSON`. The `self-hosted` and `windows-self-hosted` outputs are the
+string `'true'` or `'false'` for conditional steps.
 
 ## Secrets and variables
 

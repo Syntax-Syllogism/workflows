@@ -18,6 +18,18 @@ on:
         description: Minimum number of idle matching runners required to choose self-hosted.
         type: number
         default: 1
+      windows_labels:
+        description: JSON array of Windows runner labels to target when self-hosted is chosen.
+        type: string
+        default: '["self-hosted", "ss-win"]'
+      windows_fallback:
+        description: GitHub-hosted Windows runner label used for eligible runs otherwise.
+        type: string
+        default: windows-latest
+      windows_min_idle:
+        description: Minimum number of idle matching Windows runners required to choose self-hosted.
+        type: number
+        default: 1
     secrets:
       RUNNER_CHECK_TOKEN:
         required: false
@@ -28,6 +40,12 @@ on:
       self-hosted:
         description: "'true' when the self-hosted label set was chosen, else 'false'."
         value: ${{ jobs.choose.outputs.self-hosted }}
+      windows-runs-on:
+        description: JSON for Windows `runs-on` - use `fromJSON(needs.<job>.outputs.windows-runs-on)`.
+        value: ${{ jobs.choose.outputs.windows-runs-on }}
+      windows-self-hosted:
+        description: "'true' when the Windows self-hosted label set was chosen, else 'false'."
+        value: ${{ jobs.choose.outputs.windows-self-hosted }}
 
 permissions: {}
 
@@ -39,6 +57,8 @@ jobs:
     outputs:
       runs-on: ${{ steps.gate.outputs.runs-on || steps.check.outputs.runs-on }}
       self-hosted: ${{ steps.gate.outputs.self-hosted || steps.check.outputs.self-hosted }}
+      windows-runs-on: ${{ steps.gate.outputs.windows-runs-on || steps.check.outputs.windows-runs-on }}
+      windows-self-hosted: ${{ steps.gate.outputs.windows-self-hosted || steps.check.outputs.windows-self-hosted }}
     steps:
       - name: Verify runner eligibility
         id: gate
@@ -70,7 +90,9 @@ jobs:
           if [ "$eligible" != true ]; then
             echo 'runs-on="ubuntu-latest"' >> "$GITHUB_OUTPUT"
             echo 'self-hosted=false' >> "$GITHUB_OUTPUT"
-            echo 'Using GitHub-hosted runner (ineligible event)' >> "$GITHUB_STEP_SUMMARY"
+            echo 'windows-runs-on="windows-latest"' >> "$GITHUB_OUTPUT"
+            echo 'windows-self-hosted=false' >> "$GITHUB_OUTPUT"
+            echo 'Using GitHub-hosted runners (ineligible event)' >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Check for an idle self-hosted runner
@@ -83,11 +105,16 @@ jobs:
           LABELS: ${{ inputs.labels }}
           FALLBACK: ${{ inputs.fallback }}
           MIN_IDLE: ${{ inputs.min_idle }}
+          WINDOWS_LABELS: ${{ inputs.windows_labels }}
+          WINDOWS_FALLBACK: ${{ inputs.windows_fallback }}
+          WINDOWS_MIN_IDLE: ${{ inputs.windows_min_idle }}
         run: |
           hosted() {
             echo "runs-on=$(jq -cn --arg f "$FALLBACK" '$f')" >> "$GITHUB_OUTPUT"
             echo 'self-hosted=false' >> "$GITHUB_OUTPUT"
-            echo "Using GitHub-hosted runner ($FALLBACK): $1" >> "$GITHUB_STEP_SUMMARY"
+            echo "windows-runs-on=$(jq -cn --arg f "$WINDOWS_FALLBACK" '$f')" >> "$GITHUB_OUTPUT"
+            echo 'windows-self-hosted=false' >> "$GITHUB_OUTPUT"
+            echo "Using GitHub-hosted runners ($FALLBACK / $WINDOWS_FALLBACK): $1" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           }
 
@@ -96,7 +123,7 @@ jobs:
             hosted "SS_SELF_HOSTED is not 'true'"
           fi
           if [ -z "$GH_TOKEN" ]; then
-            echo "::warning::RUNNER_CHECK_TOKEN is not available to this run; using $FALLBACK."
+            echo "::warning::RUNNER_CHECK_TOKEN is not available to this run; using $FALLBACK / $WINDOWS_FALLBACK."
             hosted 'RUNNER_CHECK_TOKEN missing'
           fi
 
@@ -108,19 +135,28 @@ jobs:
             "https://api.github.com/orgs/$OWNER/actions/runners?per_page=100") || code=curl-error
           if [ "$code" != 200 ]; then
             msg=$(jq -r '.message? // empty' "$body" 2>/dev/null || true)
-            echo "::warning::Runner check failed (HTTP $code${msg:+: $msg}). Is RUNNER_CHECK_TOKEN expired or missing 'Self-hosted runners: Read'? Using $FALLBACK."
+            echo "::warning::Runner check failed (HTTP $code${msg:+: $msg}). Is RUNNER_CHECK_TOKEN expired or missing 'Self-hosted runners: Read'? Using $FALLBACK / $WINDOWS_FALLBACK."
             hosted "runner API returned $code"
           fi
 
-          read -r online idle < <(jq -r --argjson want "$LABELS" '
-            [.runners[] | select(.status == "online")
-              | select((.labels | map(.name)) as $have | all($want[]; . as $w | $have | index($w)))]
-            | "\(length) \(map(select(.busy | not)) | length)"' "$body")
-          echo "Matching runners online: $online, idle: $idle (need $MIN_IDLE idle)."
-          if [ "$idle" -ge "$MIN_IDLE" ]; then
-            echo "runs-on=$(jq -c . <<< "$LABELS")" >> "$GITHUB_OUTPUT"
-            echo 'self-hosted=true' >> "$GITHUB_OUTPUT"
-            echo "Using self-hosted runner $LABELS ($idle idle of $online online)" >> "$GITHUB_STEP_SUMMARY"
-          else
-            hosted "$idle idle of $online online matching runners"
-          fi
+          pick() {
+            local prefix=$1 want=$2 fallback=$3 min_idle=$4 label=$5
+            local online idle
+            read -r online idle < <(jq -r --argjson want "$want" '
+              [.runners[] | select(.status == "online")
+                | select((.labels | map(.name)) as $have | all($want[]; . as $w | $have | index($w)))]
+              | "\(length) \(map(select(.busy | not)) | length)"' "$body")
+            echo "$label runners online: $online, idle: $idle (need $min_idle idle)."
+            if [ "$idle" -ge "$min_idle" ]; then
+              echo "${prefix}runs-on=$(jq -c . <<< "$want")" >> "$GITHUB_OUTPUT"
+              echo "${prefix}self-hosted=true" >> "$GITHUB_OUTPUT"
+              echo "Using self-hosted $label runner $want ($idle idle of $online online)" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "${prefix}runs-on=$(jq -cn --arg f "$fallback" '$f')" >> "$GITHUB_OUTPUT"
+              echo "${prefix}self-hosted=false" >> "$GITHUB_OUTPUT"
+              echo "Using GitHub-hosted $label runner ($fallback): $idle idle of $online online matching runners" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          }
+
+          pick "" "$LABELS" "$FALLBACK" "$MIN_IDLE" "Linux"
+          pick "windows-" "$WINDOWS_LABELS" "$WINDOWS_FALLBACK" "$WINDOWS_MIN_IDLE" "Windows"
