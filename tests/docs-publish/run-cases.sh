@@ -150,14 +150,28 @@ done
 test "$(origin_head "$tmp/invalid-slug")" = "$before_sha"
 test -z "$(git -C "$tmp/invalid-slug/work" status --porcelain)"
 
-# 3. Missing, empty, zero-byte, and symlinked build output are rejected safely.
+# 3. Missing, empty, zero-byte, .git-only, and symlinked build output are rejected safely.
 mkdir -p "$tmp/empty-dist"
 mkdir -p "$tmp/empty-subdir-dist/nested"
 mkdir -p "$tmp/zero-byte-dist"
 : > "$tmp/zero-byte-dist/index.html"
+mkdir -p "$tmp/git-only-dir-dist/.git"
+printf '[core]\n\tbare = false\n' > "$tmp/git-only-dir-dist/.git/config"
+mkdir -p "$tmp/nested-git-only-dist/sub/.git"
+printf '[core]\n\tbare = false\n' > "$tmp/nested-git-only-dist/sub/.git/config"
+mkdir -p "$tmp/git-file-only-dist"
+printf 'gitdir: ../.git/worktrees/dist\n' > "$tmp/git-file-only-dist/.git"
 ln -s "$tmp/invalid-slug-dist" "$tmp/symlink-dist"
 
-for bad_src in "$tmp/missing-dist" "$tmp/empty-dist" "$tmp/empty-subdir-dist" "$tmp/zero-byte-dist" "$tmp/symlink-dist"; do
+for bad_src in \
+  "$tmp/missing-dist" \
+  "$tmp/empty-dist" \
+  "$tmp/empty-subdir-dist" \
+  "$tmp/zero-byte-dist" \
+  "$tmp/git-only-dir-dist" \
+  "$tmp/nested-git-only-dist" \
+  "$tmp/git-file-only-dist" \
+  "$tmp/symlink-dist"; do
   if SOURCE_DIR="$bad_src" bash "$tmp/verify-dist.sh" 2>/dev/null; then
     echo "verify-dist.sh unexpectedly accepted build dir: $bad_src" >&2
     exit 1
@@ -278,17 +292,42 @@ done <<< "$gamma_changed"
 grep -qx '<html>alpha docs gamma-v1</html>' "$tmp/update/verify/gamma/docs/index.html"
 diff -ru "$tmp/update/before-snapshot/beta" "$tmp/update/verify/beta"
 
-# 8. Simulated failed build leaves target untouched (workflow skips verify/publish).
-seed_site_repo "$tmp/failed-build"
-before_failed=$(origin_head "$tmp/failed-build")
-if false; then
-  SOURCE_DIR="$tmp/update-dist" bash "$tmp/verify-dist.sh"
-  TOOL_SLUG=alpha SOURCE_DIR="$tmp/update-dist" SITE_DIR="$tmp/failed-build/work" \
-    bash "$tmp/publish.sh"
+# 8. Structural guard: verify build/validate/checkout/publish steps keep default
+# success() gating and cannot run after a failed build or validation.
+extract_step_yaml() {
+  local step_name=$1 out=$2
+  awk -v name="name: $step_name" '
+    $0 ~ ("^[[:space:]]*- " name "$") { found=1; print; next }
+    found && /^[[:space:]]*- / { exit }
+    found { print }
+  ' "$workflow" > "$out"
+  test -s "$out"
+}
+
+for gated_step in \
+  'Validate tool slug' \
+  'Verify built docs output' \
+  'Checkout documentation site' \
+  'Replace product docs subtree'; do
+  step_yaml="$tmp/step-yaml.yml"
+  extract_step_yaml "$gated_step" "$step_yaml"
+  if grep -Eq '^[[:space:]]+if:' "$step_yaml"; then
+    echo "step '$gated_step' must keep default success() gating (no if: override)" >&2
+    exit 1
+  fi
+  if grep -Eq '^[[:space:]]+continue-on-error:' "$step_yaml"; then
+    echo "step '$gated_step' must not set continue-on-error" >&2
+    exit 1
+  fi
+done
+if grep -Eq '^[[:space:]]+continue-on-error:' "$workflow"; then
+  echo 'docs-publish.yml must not set continue-on-error' >&2
+  exit 1
 fi
-test "$(origin_head "$tmp/failed-build")" = "$before_failed"
-test -f "$tmp/failed-build/work/alpha/docs/_astro/style.oldhash.css"
-test -f "$tmp/failed-build/work/alpha/docs/pagefind/pagefind-ui.js"
+if grep -Eq '\b(always|failure|cancelled)\(' "$workflow"; then
+  echo 'docs-publish.yml must not override failure gating with always()/failure()/cancelled()' >&2
+  exit 1
+fi
 
 # 9. Same-size, same-timestamp content edit must still be replaced (--checksum).
 seed_site_repo "$tmp/checksum"

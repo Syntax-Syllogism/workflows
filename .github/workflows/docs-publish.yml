@@ -111,8 +111,8 @@ jobs:
             echo "::error::Build output directory is missing or is a symlink: ${SOURCE_DIR:-}" >&2
             exit 1
           fi
-          if [ -z "$(find "$SOURCE_DIR" -type f -size +0c -print -quit)" ]; then
-            echo "::error::Build output directory contains no non-empty files: $SOURCE_DIR" >&2
+          if [ -z "$(find "$SOURCE_DIR" -mindepth 1 \( -name .git -prune \) -o \( -type f -size +0c -print -quit \))" ]; then
+            echo "::error::Build output directory contains no publishable non-empty files: $SOURCE_DIR" >&2
             exit 1
           fi
 
@@ -154,8 +154,8 @@ jobs:
             echo "::error::Build output directory is missing or is a symlink: ${SOURCE_DIR:-}" >&2
             exit 1
           fi
-          if [ -z "$(find "$SOURCE_DIR" -type f -size +0c -print -quit)" ]; then
-            echo "::error::Build output directory contains no non-empty files: $SOURCE_DIR" >&2
+          if [ -z "$(find "$SOURCE_DIR" -mindepth 1 \( -name .git -prune \) -o \( -type f -size +0c -print -quit \))" ]; then
+            echo "::error::Build output directory contains no publishable non-empty files: $SOURCE_DIR" >&2
             exit 1
           fi
 

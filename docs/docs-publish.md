@@ -47,8 +47,9 @@ passes it to the reusable workflow.
    configuration extends an installed package.
 3. It installs dependencies in `docs-site/` and runs `npm run build`.
 4. After the build succeeds, it verifies that `docs-site/dist` exists, is a
-   real directory (not a symlink), and contains at least one non-empty file.
-   Failed or empty builds stop before checking out or modifying `site_repo`.
+   real directory (not a symlink), and contains at least one non-empty file
+   outside `.git`. Failed or empty builds stop before checking out or
+   modifying `site_repo`.
 5. It checks out `site_repo`'s `master` branch using `SITE_PAGES_TOKEN`,
    re-validates `tool_slug` and `docs-site/dist`, and verifies that neither
    `<tool_slug>` nor `<tool_slug>/docs` is a symlink or non-directory.
