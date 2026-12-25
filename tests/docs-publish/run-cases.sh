@@ -468,7 +468,7 @@ if TOOL_SLUG=alpha SOURCE_DIR="$tmp/race-overlap-dist-2" SITE_DIR="$tmp/race-ove
   exit 1
 fi
 test "$(origin_head "$tmp/race-overlap")" = "$overlap_first_sha"
-grep -q 'modified alpha/docs' "$tmp/race-overlap.stderr"
+grep -q 'changed alpha/docs' "$tmp/race-overlap.stderr"
 git clone -q "$tmp/race-overlap/origin.git" "$tmp/race-overlap/verify"
 test -f "$tmp/race-overlap/verify/alpha/docs/from-pub1.txt"
 test ! -e "$tmp/race-overlap/verify/alpha/docs/from-pub2.txt"
@@ -601,5 +601,74 @@ for n in 1 2 3 4 5; do
   test -f "$tmp/race-exhaust/verify/beta/docs/bump-${n}.txt"
 done
 grep -qx '<html>alpha old docs</html>' "$tmp/race-exhaust/verify/alpha/docs/index.html"
+
+# 19. Merge commit that keeps a side branch's older alpha/docs tree (where the
+# side commit only edited a landing page and the merge is TREESAME to the side
+# parent on alpha/docs) must be caught by the direct subtree diff check without
+# relying on path-limited git log merge-simplification behavior.
+seed_site_repo "$tmp/race-merge-older"
+git -C "$tmp/race-merge-older/work" checkout -qb side
+printf '<html>root from side</html>\n' > "$tmp/race-merge-older/work/index.html"
+git -C "$tmp/race-merge-older/work" add index.html
+git -C "$tmp/race-merge-older/work" commit -qm 'side landing edit'
+
+git -C "$tmp/race-merge-older/work" checkout -q master
+printf '<html>alpha v2 docs</html>\n' > "$tmp/race-merge-older/work/alpha/docs/index.html"
+git -C "$tmp/race-merge-older/work" add alpha/docs/index.html
+git -C "$tmp/race-merge-older/work" commit -qm 'update alpha docs to v2'
+git -C "$tmp/race-merge-older/work" push -q origin master
+merge_base_sha=$(origin_head "$tmp/race-merge-older")
+
+# Clone the shallow publisher checkout at merge_base_sha (alpha docs v2).
+git clone -q --depth=1 "file://$tmp/race-merge-older/origin.git" "$tmp/race-merge-older/pub-alpha"
+
+# Merge side onto master, deliberately selecting side's older alpha/docs tree.
+git -C "$tmp/race-merge-older/work" merge -q --no-commit --no-ff side
+git -C "$tmp/race-merge-older/work" checkout -q side -- alpha/docs
+git -C "$tmp/race-merge-older/work" commit -qm 'merge side keeping side alpha/docs'
+git -C "$tmp/race-merge-older/work" push -q origin master
+merge_tip_sha=$(origin_head "$tmp/race-merge-older")
+
+# Confirm git diff --quiet detects the subtree change relative to merge_base_sha.
+if git -C "$tmp/race-merge-older/work" diff --quiet "$merge_base_sha" "$merge_tip_sha" -- alpha/docs; then
+  echo 'expected git diff --quiet to detect merge reverting alpha/docs' >&2
+  exit 1
+fi
+
+make_dist "$tmp/race-merge-older-dist" 'v3-should-abort'
+if TOOL_SLUG=alpha SOURCE_DIR="$tmp/race-merge-older-dist" SITE_DIR="$tmp/race-merge-older/pub-alpha" \
+  bash "$tmp/publish.sh" >/dev/null 2>"$tmp/race-merge-older.stderr"; then
+  echo 'publish.sh unexpectedly overwrote merge-selected alpha/docs tree' >&2
+  exit 1
+fi
+test "$(origin_head "$tmp/race-merge-older")" = "$merge_tip_sha"
+grep -q 'changed alpha/docs' "$tmp/race-merge-older.stderr"
+git clone -q "$tmp/race-merge-older/origin.git" "$tmp/race-merge-older/verify"
+grep -qx '<html>alpha old docs</html>' "$tmp/race-merge-older/verify/alpha/docs/index.html"
+grep -qx '<html>root from side</html>' "$tmp/race-merge-older/verify/index.html"
+
+# 20. Intermediate commit modifying alpha/docs that is later reverted (so the
+# net subtree diff is empty) is still caught by the full-history check.
+seed_site_repo "$tmp/race-reverted"
+reverted_base_sha=$(origin_head "$tmp/race-reverted")
+git clone -q --depth=1 "file://$tmp/race-reverted/origin.git" "$tmp/race-reverted/pub-alpha"
+
+printf '<html>alpha transient docs</html>\n' > "$tmp/race-reverted/work/alpha/docs/index.html"
+git -C "$tmp/race-reverted/work" add alpha/docs/index.html
+git -C "$tmp/race-reverted/work" commit -qm 'transient alpha/docs edit'
+git -C "$tmp/race-reverted/work" revert --no-edit HEAD >/dev/null
+git -C "$tmp/race-reverted/work" push -q origin master
+reverted_tip_sha=$(origin_head "$tmp/race-reverted")
+
+git -C "$tmp/race-reverted/work" diff --quiet "$reverted_base_sha" "$reverted_tip_sha" -- alpha/docs
+test -n "$(git -C "$tmp/race-reverted/work" log -n 1 --full-history --format=%H "${reverted_base_sha}..${reverted_tip_sha}" -- alpha/docs)"
+
+if TOOL_SLUG=alpha SOURCE_DIR="$tmp/update-dist" SITE_DIR="$tmp/race-reverted/pub-alpha" \
+  bash "$tmp/publish.sh" >/dev/null 2>"$tmp/race-reverted.stderr"; then
+  echo 'publish.sh unexpectedly ignored intermediate alpha/docs commit that was reverted' >&2
+  exit 1
+fi
+test "$(origin_head "$tmp/race-reverted")" = "$reverted_tip_sha"
+grep -q 'modified alpha/docs' "$tmp/race-reverted.stderr"
 
 echo 'docs-publish subtree replacement cases passed; scripts extracted from workflow'

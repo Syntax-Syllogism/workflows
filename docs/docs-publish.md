@@ -72,9 +72,11 @@ passes it to the reusable workflow.
      (otherwise the failure is treated as non-race and fails immediately).
    - The previous base commit is still an ancestor of the fetched tip (diverged
      or rewritten history fails safely without resetting or retrying).
-   - No commit between the previous base and the fetched tip modified
-     `<tool_slug>/docs` (overlapping subtree changes fail safely without
-     overwriting the newer commit).
+   - `<tool_slug>/docs` did not change between the previous base and the
+     fetched tip, checked via both the direct subtree diff (catching merges that
+     keep a side branch's older docs tree) and full history (catching changes
+     that were later reverted). Overlapping subtree changes fail safely without
+     overwriting the newer commit.
    On each safe retry, the checkout resets to the newer `origin/master` tip,
    re-verifies that `<tool_slug>` and `<tool_slug>/docs` are real directories,
    re-applies `<tool_slug>/docs`, commits, and pushes again. Exhausting all 5

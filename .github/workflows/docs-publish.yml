@@ -224,6 +224,11 @@ jobs:
               exit 1
             fi
 
+            if ! git -C "$SITE_DIR" diff --quiet "$base_sha" "$remote_sha" -- "$TOOL_SLUG/docs"; then
+              echo "::error::Concurrent commit(s) changed $TOOL_SLUG/docs between $base_sha and $remote_sha; aborting safely without overwriting." >&2
+              exit 1
+            fi
+
             if [ -n "$(git -C "$SITE_DIR" log -n 1 --full-history --format=%H "${base_sha}..${remote_sha}" -- "$TOOL_SLUG/docs")" ]; then
               echo "::error::Concurrent commit(s) between $base_sha and $remote_sha modified $TOOL_SLUG/docs; aborting safely without overwriting." >&2
               exit 1
