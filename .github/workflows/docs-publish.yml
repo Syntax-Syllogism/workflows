@@ -208,7 +208,12 @@ jobs:
             fi
 
             echo "::warning::Push attempt ${attempt}/${max_attempts} for $TOOL_SLUG/docs failed; checking origin/master." >&2
-            if ! git -C "$SITE_DIR" fetch origin master; then
+            if [ "$(git -C "$SITE_DIR" rev-parse --is-shallow-repository)" = true ]; then
+              if ! git -C "$SITE_DIR" fetch --unshallow origin master; then
+                echo "::error::Failed to unshallow origin master after push failure; aborting without retry." >&2
+                exit 1
+              fi
+            elif ! git -C "$SITE_DIR" fetch origin master; then
               echo "::error::Failed to fetch origin master after push failure; aborting without retry." >&2
               exit 1
             fi
@@ -229,7 +234,7 @@ jobs:
               exit 1
             fi
 
-            if [ -n "$(git -C "$SITE_DIR" log -n 1 --full-history --format=%H "${base_sha}..${remote_sha}" -- "$TOOL_SLUG/docs")" ]; then
+            if [ -n "$(git -C "$SITE_DIR" log -n 1 --full-history --simplify-merges --format=%H "${base_sha}..${remote_sha}" -- "$TOOL_SLUG/docs")" ]; then
               echo "::error::Concurrent commit(s) between $base_sha and $remote_sha modified $TOOL_SLUG/docs; aborting safely without overwriting." >&2
               exit 1
             fi

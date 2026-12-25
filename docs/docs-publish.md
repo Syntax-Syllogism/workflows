@@ -66,17 +66,19 @@ passes it to the reusable workflow.
 8. Pushing to `site_repo`'s `master` branch never force-pushes. Because GitHub
    Actions concurrency groups are scoped to the caller repository, two product
    repositories can start from the same `master` tip. On a push failure, the
-   workflow fetches `origin master` and retries up to 5 attempts **only** when
-   all of the following hold:
+   workflow fetches `origin master` (unshallowing the shallow checkout first so
+   ancestry checks have complete history) and retries up to 5 attempts **only**
+   when all of the following hold:
    - `origin/master` actually moved ahead of the commit the publisher built on
      (otherwise the failure is treated as non-race and fails immediately).
    - The previous base commit is still an ancestor of the fetched tip (diverged
      or rewritten history fails safely without resetting or retrying).
    - `<tool_slug>/docs` did not change between the previous base and the
      fetched tip, checked via both the direct subtree diff (catching merges that
-     keep a side branch's older docs tree) and full history (catching changes
-     that were later reverted). Overlapping subtree changes fail safely without
-     overwriting the newer commit.
+     keep a side branch's older docs tree) and full history with merge
+     simplification (catching changes that were later reverted without tripping
+     on disjoint merges of branches forked before the base commit). Overlapping
+     subtree changes fail safely without overwriting the newer commit.
    On each safe retry, the checkout resets to the newer `origin/master` tip,
    re-verifies that `<tool_slug>` and `<tool_slug>/docs` are real directories,
    re-applies `<tool_slug>/docs`, commits, and pushes again. Exhausting all 5

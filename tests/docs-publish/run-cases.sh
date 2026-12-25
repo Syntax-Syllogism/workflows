@@ -671,4 +671,60 @@ fi
 test "$(origin_head "$tmp/race-reverted")" = "$reverted_tip_sha"
 grep -q 'modified alpha/docs' "$tmp/race-reverted.stderr"
 
+# 21. Shallow publisher retrying after a disjoint merge from a branch forked
+# before its base commit: unshallows on retry, does not falsely trip on pre-base
+# alpha/docs history reached through the merge's second parent, preserves the
+# disjoint merge's beta/docs change, and lands the new alpha/docs content.
+seed_site_repo "$tmp/race-shallow-merge"
+printf '<html>alpha pre-base docs</html>\n' > "$tmp/race-shallow-merge/work/alpha/docs/page.html"
+git -C "$tmp/race-shallow-merge/work" add alpha/docs/page.html
+git -C "$tmp/race-shallow-merge/work" commit -qm 'early pre-base alpha docs edit'
+
+git -C "$tmp/race-shallow-merge/work" checkout -qb side-prebase
+printf '<html>beta from pre-base side</html>\n' > "$tmp/race-shallow-merge/work/beta/docs/page.html"
+git -C "$tmp/race-shallow-merge/work" add beta/docs/page.html
+git -C "$tmp/race-shallow-merge/work" commit -qm 'side beta docs edit'
+
+git -C "$tmp/race-shallow-merge/work" checkout -q master
+printf '<html>alpha base docs</html>\n' > "$tmp/race-shallow-merge/work/alpha/docs/page.html"
+git -C "$tmp/race-shallow-merge/work" add alpha/docs/page.html
+git -C "$tmp/race-shallow-merge/work" commit -qm 'advance master alpha base'
+git -C "$tmp/race-shallow-merge/work" push -q origin master
+shallow_merge_base_sha=$(origin_head "$tmp/race-shallow-merge")
+
+git clone -q --depth=1 "file://$tmp/race-shallow-merge/origin.git" "$tmp/race-shallow-merge/pub-alpha"
+test "$(git -C "$tmp/race-shallow-merge/pub-alpha" rev-parse --is-shallow-repository)" = true
+
+git -C "$tmp/race-shallow-merge/work" merge -q --no-ff -m 'merge pre-base side branch' side-prebase
+git -C "$tmp/race-shallow-merge/work" push -q origin master
+shallow_merge_tip_sha=$(origin_head "$tmp/race-shallow-merge")
+
+git -C "$tmp/race-shallow-merge/work" diff --quiet "$shallow_merge_base_sha" "$shallow_merge_tip_sha" -- alpha/docs
+
+make_dist "$tmp/race-shallow-merge-dist" 'after-disjoint-merge'
+printf '<html>alpha published after disjoint merge</html>\n' > "$tmp/race-shallow-merge-dist/page.html"
+
+TOOL_SLUG=alpha SOURCE_DIR="$tmp/race-shallow-merge-dist" SITE_DIR="$tmp/race-shallow-merge/pub-alpha" \
+  bash "$tmp/publish.sh" >/dev/null 2>"$tmp/race-shallow-merge.stderr"
+shallow_merge_final_sha=$(origin_head "$tmp/race-shallow-merge")
+test "$shallow_merge_final_sha" != "$shallow_merge_tip_sha"
+test "$(git -C "$tmp/race-shallow-merge/pub-alpha" rev-parse --is-shallow-repository)" = false
+grep -q 'Push attempt 1/5' "$tmp/race-shallow-merge.stderr"
+
+git clone -q "$tmp/race-shallow-merge/origin.git" "$tmp/race-shallow-merge/verify"
+git -C "$tmp/race-shallow-merge/verify" merge-base --is-ancestor "$shallow_merge_tip_sha" "$shallow_merge_final_sha"
+shallow_merge_changed=$(git -C "$tmp/race-shallow-merge/verify" diff --name-only "$shallow_merge_tip_sha" "$shallow_merge_final_sha")
+test -n "$shallow_merge_changed"
+while IFS= read -r path; do
+  case "$path" in
+    alpha/docs/*) ;;
+    *)
+      echo "shallow disjoint merge retry modified path outside alpha/docs/: $path" >&2
+      exit 1
+      ;;
+  esac
+done <<< "$shallow_merge_changed"
+grep -qx '<html>beta from pre-base side</html>' "$tmp/race-shallow-merge/verify/beta/docs/page.html"
+grep -qx '<html>alpha published after disjoint merge</html>' "$tmp/race-shallow-merge/verify/alpha/docs/page.html"
+
 echo 'docs-publish subtree replacement cases passed; scripts extracted from workflow'
