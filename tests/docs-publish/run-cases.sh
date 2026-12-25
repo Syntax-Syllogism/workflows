@@ -290,7 +290,54 @@ test "$(origin_head "$tmp/failed-build")" = "$before_failed"
 test -f "$tmp/failed-build/work/alpha/docs/_astro/style.oldhash.css"
 test -f "$tmp/failed-build/work/alpha/docs/pagefind/pagefind-ui.js"
 
-# 9. Mutation check: removing --delete must leave stale assets behind.
+# 9. Same-size, same-timestamp content edit must still be replaced (--checksum).
+seed_site_repo "$tmp/checksum"
+make_dist "$tmp/checksum-dist" 'v1'
+printf 'aaaa-bbbb\n' > "$tmp/checksum/work/alpha/docs/same.txt"
+printf 'xxxx-yyyy\n' > "$tmp/checksum-dist/same.txt"
+git -C "$tmp/checksum/work" add -A -- alpha/docs/same.txt
+git -C "$tmp/checksum/work" commit -qm 'add same-size file'
+git -C "$tmp/checksum/work" push -q origin master
+touch -d '2025-01-01 00:00:00 UTC' "$tmp/checksum/work/alpha/docs/same.txt" "$tmp/checksum-dist/same.txt"
+before_checksum=$(origin_head "$tmp/checksum")
+TOOL_SLUG=alpha SOURCE_DIR="$tmp/checksum-dist" SITE_DIR="$tmp/checksum/work" \
+  bash "$tmp/publish.sh" >/dev/null
+after_checksum=$(origin_head "$tmp/checksum")
+test "$after_checksum" != "$before_checksum"
+git clone -q "$tmp/checksum/origin.git" "$tmp/checksum/verify"
+test "$(cat "$tmp/checksum/verify/alpha/docs/same.txt")" = 'xxxx-yyyy'
+
+# 10. Ignored files (e.g. *.map) matching destination .gitignore are still published,
+# and deletions of previously tracked files are still staged.
+seed_site_repo "$tmp/ignored"
+printf '*.map\n' > "$tmp/ignored/work/.gitignore"
+git -C "$tmp/ignored/work" add .gitignore
+git -C "$tmp/ignored/work" commit -qm 'ignore source maps'
+git -C "$tmp/ignored/work" push -q origin master
+make_dist "$tmp/ignored-dist" 'v3'
+printf '{"version":3,"mappings":""}\n' > "$tmp/ignored-dist/_astro/app.js.map"
+before_ignored=$(origin_head "$tmp/ignored")
+TOOL_SLUG=alpha SOURCE_DIR="$tmp/ignored-dist" SITE_DIR="$tmp/ignored/work" \
+  bash "$tmp/publish.sh" >/dev/null
+after_ignored=$(origin_head "$tmp/ignored")
+test "$after_ignored" != "$before_ignored"
+git clone -q "$tmp/ignored/origin.git" "$tmp/ignored/verify"
+test -f "$tmp/ignored/verify/alpha/docs/_astro/app.js.map"
+grep -qx '{"version":3,"mappings":""}' "$tmp/ignored/verify/alpha/docs/_astro/app.js.map"
+test ! -e "$tmp/ignored/verify/alpha/docs/_astro/style.oldhash.css"
+test ! -e "$tmp/ignored/verify/alpha/docs/pagefind/pagefind-ui.js"
+ignored_changed=$(git -C "$tmp/ignored/verify" diff --name-only "$before_ignored" "$after_ignored")
+while IFS= read -r path; do
+  case "$path" in
+    alpha/docs/*) ;;
+    *)
+      echo "ignored-file publish modified path outside alpha/docs/: $path" >&2
+      exit 1
+      ;;
+  esac
+done <<< "$ignored_changed"
+
+# 11. Mutation check: removing --delete must leave stale assets behind.
 seed_site_repo "$tmp/mutation"
 sed 's/--delete //' "$tmp/publish.sh" > "$tmp/mutated-publish.sh"
 TOOL_SLUG=alpha SOURCE_DIR="$tmp/update-dist" SITE_DIR="$tmp/mutation/work" \

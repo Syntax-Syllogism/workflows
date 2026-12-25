@@ -176,9 +176,9 @@ jobs:
           fi
 
           mkdir -p -- "$target_dir"
-          rsync -rlp --delete --exclude='.git' -- "$SOURCE_DIR/" "$target_dir/"
+          rsync -rlp --checksum --delete --exclude='.git' -- "$SOURCE_DIR/" "$target_dir/"
 
-          git -C "$SITE_DIR" add -A -- "$TOOL_SLUG/docs"
+          git -C "$SITE_DIR" add -f -A -- "$TOOL_SLUG/docs"
           if git -C "$SITE_DIR" diff --cached --quiet -- "$TOOL_SLUG/docs"; then
             echo "No documentation changes to publish for $TOOL_SLUG/docs."
             exit 0

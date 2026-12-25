@@ -52,14 +52,16 @@ passes it to the reusable workflow.
 5. It checks out `site_repo`'s `master` branch using `SITE_PAGES_TOKEN`,
    re-validates `tool_slug` and `docs-site/dist`, and verifies that neither
    `<tool_slug>` nor `<tool_slug>/docs` is a symlink or non-directory.
-6. It replaces **only** `<tool_slug>/docs` using `rsync -rlp --delete
+6. It replaces **only** `<tool_slug>/docs` using `rsync -rlp --checksum --delete
    --exclude='.git'`, removing stale generated files inside that subtree
    (such as old Pagefind assets, old hashed CSS, and deleted pages) without
    affecting sibling landing pages, other products, or any path outside
-   `<tool_slug>/docs`.
-7. It stages and commits only `<tool_slug>/docs` with explicit pathspecs. If
-   the rebuilt subtree matches what is already published, no commit or push is
-   made.
+   `<tool_slug>/docs`. Using `--checksum` ensures same-size edits with matching
+   timestamps are still updated.
+7. It force-adds (`git add -f -A`) and commits only `<tool_slug>/docs` with
+   explicit pathspecs so the published subtree matches the build output even
+   when `site_repo` has ignore rules (such as `*.map`). If the rebuilt subtree
+   matches what is already published, no commit or push is made.
 
 ## Versions
 
