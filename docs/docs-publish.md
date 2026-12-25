@@ -63,6 +63,22 @@ passes it to the reusable workflow.
    explicit pathspecs so the published subtree matches the build output even
    when `site_repo` has ignore rules (such as `*.map`). If the rebuilt subtree
    matches what is already published, no commit or push is made.
+8. Pushing to `site_repo`'s `master` branch never force-pushes. Because GitHub
+   Actions concurrency groups are scoped to the caller repository, two product
+   repositories can start from the same `master` tip. On a push failure, the
+   workflow fetches `origin master` and retries up to 5 attempts **only** when
+   all of the following hold:
+   - `origin/master` actually moved ahead of the commit the publisher built on
+     (otherwise the failure is treated as non-race and fails immediately).
+   - The previous base commit is still an ancestor of the fetched tip (diverged
+     or rewritten history fails safely without resetting or retrying).
+   - No commit between the previous base and the fetched tip modified
+     `<tool_slug>/docs` (overlapping subtree changes fail safely without
+     overwriting the newer commit).
+   On each safe retry, the checkout resets to the newer `origin/master` tip,
+   re-verifies that `<tool_slug>` and `<tool_slug>/docs` are real directories,
+   re-applies `<tool_slug>/docs`, commits, and pushes again. Exhausting all 5
+   attempts fails cleanly.
 
 ## Versions
 

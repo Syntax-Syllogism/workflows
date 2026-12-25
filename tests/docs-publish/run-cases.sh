@@ -386,4 +386,220 @@ if [ ! -e "$tmp/mutation/work/alpha/docs/pagefind/pagefind-ui.js" ]; then
   exit 1
 fi
 
+if grep -Eq 'git[[:space:]].*push.*(--force|-f([[:space:]]|$)|force-with-lease)' "$workflow"; then
+  echo 'docs-publish.yml must never force-push to site_repo' >&2
+  exit 1
+fi
+
+# 12. Two publishers starting from the same shallow tip updating disjoint
+# products (alpha and beta): second hits non-fast-forward, retries, preserves
+# alpha's newer commit and bytes, and lands beta's commit cleanly.
+seed_site_repo "$tmp/race-disjoint"
+seed_sha=$(origin_head "$tmp/race-disjoint")
+git clone -q --depth=1 "file://$tmp/race-disjoint/origin.git" "$tmp/race-disjoint/pub-alpha"
+git clone -q --depth=1 "file://$tmp/race-disjoint/origin.git" "$tmp/race-disjoint/pub-beta"
+git clone -q "$tmp/race-disjoint/origin.git" "$tmp/race-disjoint/before"
+
+make_dist "$tmp/race-alpha-dist" 'alpha-concurrent-v2'
+make_dist "$tmp/race-beta-dist" 'beta-concurrent-v2'
+printf '<html>beta docs v2</html>\n' > "$tmp/race-beta-dist/index.html"
+
+TOOL_SLUG=alpha SOURCE_DIR="$tmp/race-alpha-dist" SITE_DIR="$tmp/race-disjoint/pub-alpha" \
+  SOURCE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  bash "$tmp/publish.sh" >/dev/null
+alpha_sha=$(origin_head "$tmp/race-disjoint")
+test "$alpha_sha" != "$seed_sha"
+
+TOOL_SLUG=beta SOURCE_DIR="$tmp/race-beta-dist" SITE_DIR="$tmp/race-disjoint/pub-beta" \
+  SOURCE_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+  bash "$tmp/publish.sh" >/dev/null 2>"$tmp/race-disjoint.stderr"
+final_sha=$(origin_head "$tmp/race-disjoint")
+test "$final_sha" != "$alpha_sha"
+
+git clone -q "$tmp/race-disjoint/origin.git" "$tmp/race-disjoint/verify"
+git -C "$tmp/race-disjoint/verify" merge-base --is-ancestor "$seed_sha" "$alpha_sha"
+git -C "$tmp/race-disjoint/verify" merge-base --is-ancestor "$alpha_sha" "$final_sha"
+
+# Second publisher must only modify beta/docs/* on top of alpha_sha.
+beta_changed=$(git -C "$tmp/race-disjoint/verify" diff --name-only "$alpha_sha" "$final_sha")
+test -n "$beta_changed"
+while IFS= read -r path; do
+  case "$path" in
+    beta/docs/*) ;;
+    *)
+      echo "disjoint retry modified path outside beta/docs/: $path" >&2
+      exit 1
+      ;;
+  esac
+done <<< "$beta_changed"
+
+# Both newer product subtrees and all untouched landing pages are preserved.
+grep -qx '<html>alpha docs alpha-concurrent-v2</html>' "$tmp/race-disjoint/verify/alpha/docs/index.html"
+grep -qx 'new fragment alpha-concurrent-v2' "$tmp/race-disjoint/verify/alpha/docs/pagefind/fragment/en_new.pf_fragment"
+test ! -e "$tmp/race-disjoint/verify/alpha/docs/_astro/style.oldhash.css"
+grep -qx '<html>beta docs v2</html>' "$tmp/race-disjoint/verify/beta/docs/index.html"
+grep -qx 'new fragment beta-concurrent-v2' "$tmp/race-disjoint/verify/beta/docs/pagefind/fragment/en_new.pf_fragment"
+test ! -e "$tmp/race-disjoint/verify/beta/docs/_astro/beta.hash.css"
+cmp "$tmp/race-disjoint/before/index.html" "$tmp/race-disjoint/verify/index.html"
+cmp "$tmp/race-disjoint/before/alpha/index.html" "$tmp/race-disjoint/verify/alpha/index.html"
+cmp "$tmp/race-disjoint/before/alpha/hero.png" "$tmp/race-disjoint/verify/alpha/hero.png"
+cmp "$tmp/race-disjoint/before/beta/index.html" "$tmp/race-disjoint/verify/beta/index.html"
+grep -q 'Push attempt 1/5' "$tmp/race-disjoint.stderr"
+
+# 13. Overlapping subtree change: two publishers starting from the same shallow
+# tip both updating alpha/docs (even different files) must fail safely for the
+# second publisher without overwriting the first commit.
+seed_site_repo "$tmp/race-overlap"
+git clone -q --depth=1 "file://$tmp/race-overlap/origin.git" "$tmp/race-overlap/pub-1"
+git clone -q --depth=1 "file://$tmp/race-overlap/origin.git" "$tmp/race-overlap/pub-2"
+
+make_dist "$tmp/race-overlap-dist-1" 'overlap-1'
+printf 'from publisher 1\n' > "$tmp/race-overlap-dist-1/from-pub1.txt"
+make_dist "$tmp/race-overlap-dist-2" 'overlap-2'
+printf 'from publisher 2\n' > "$tmp/race-overlap-dist-2/from-pub2.txt"
+
+TOOL_SLUG=alpha SOURCE_DIR="$tmp/race-overlap-dist-1" SITE_DIR="$tmp/race-overlap/pub-1" \
+  bash "$tmp/publish.sh" >/dev/null
+overlap_first_sha=$(origin_head "$tmp/race-overlap")
+
+if TOOL_SLUG=alpha SOURCE_DIR="$tmp/race-overlap-dist-2" SITE_DIR="$tmp/race-overlap/pub-2" \
+  bash "$tmp/publish.sh" >/dev/null 2>"$tmp/race-overlap.stderr"; then
+  echo 'publish.sh unexpectedly overwrote concurrent alpha/docs commit' >&2
+  exit 1
+fi
+test "$(origin_head "$tmp/race-overlap")" = "$overlap_first_sha"
+grep -q 'modified alpha/docs' "$tmp/race-overlap.stderr"
+git clone -q "$tmp/race-overlap/origin.git" "$tmp/race-overlap/verify"
+test -f "$tmp/race-overlap/verify/alpha/docs/from-pub1.txt"
+test ! -e "$tmp/race-overlap/verify/alpha/docs/from-pub2.txt"
+
+# 14. Concurrent sibling landing page edit (alpha/index.html) is disjoint from
+# alpha/docs and is preserved on retry.
+seed_site_repo "$tmp/race-landing"
+git clone -q --depth=1 "file://$tmp/race-landing/origin.git" "$tmp/race-landing/pub-alpha"
+printf '<html>alpha landing updated</html>\n' > "$tmp/race-landing/work/alpha/index.html"
+git -C "$tmp/race-landing/work" add alpha/index.html
+git -C "$tmp/race-landing/work" commit -qm 'update alpha landing'
+git -C "$tmp/race-landing/work" push -q origin master
+landing_sha=$(origin_head "$tmp/race-landing")
+
+TOOL_SLUG=alpha SOURCE_DIR="$tmp/race-alpha-dist" SITE_DIR="$tmp/race-landing/pub-alpha" \
+  bash "$tmp/publish.sh" >/dev/null 2>/dev/null
+landing_final_sha=$(origin_head "$tmp/race-landing")
+test "$landing_final_sha" != "$landing_sha"
+git clone -q "$tmp/race-landing/origin.git" "$tmp/race-landing/verify"
+git -C "$tmp/race-landing/verify" merge-base --is-ancestor "$landing_sha" "$landing_final_sha"
+grep -qx '<html>alpha landing updated</html>' "$tmp/race-landing/verify/alpha/index.html"
+grep -qx '<html>alpha docs alpha-concurrent-v2</html>' "$tmp/race-landing/verify/alpha/docs/index.html"
+
+# 15. Concurrent commit creating a new product parent as a symlink (gamma -> beta)
+# is caught after resetting on retry without modifying beta/docs.
+seed_site_repo "$tmp/race-symlink"
+git clone -q --depth=1 "file://$tmp/race-symlink/origin.git" "$tmp/race-symlink/pub-gamma"
+ln -s beta "$tmp/race-symlink/work/gamma"
+git -C "$tmp/race-symlink/work" add gamma
+git -C "$tmp/race-symlink/work" commit -qm 'add gamma symlink'
+git -C "$tmp/race-symlink/work" push -q origin master
+symlink_race_sha=$(origin_head "$tmp/race-symlink")
+
+if TOOL_SLUG=gamma SOURCE_DIR="$tmp/gamma-dist" SITE_DIR="$tmp/race-symlink/pub-gamma" \
+  bash "$tmp/publish.sh" >/dev/null 2>"$tmp/race-symlink.stderr"; then
+  echo 'publish.sh unexpectedly followed concurrent symlinked parent on retry' >&2
+  exit 1
+fi
+test "$(origin_head "$tmp/race-symlink")" = "$symlink_race_sha"
+grep -q 'Target parent path must be a real directory: gamma' "$tmp/race-symlink.stderr"
+git clone -q "$tmp/race-symlink/origin.git" "$tmp/race-symlink/verify"
+grep -qx '<html>beta docs</html>' "$tmp/race-symlink/verify/beta/docs/index.html"
+
+# 16. Non-race push failure (origin/master did not advance) aborts after 1 attempt.
+seed_site_repo "$tmp/push-fail"
+real_git=$(command -v git)
+fail_bin="$tmp/fail-git-bin"
+fail_count="$tmp/fail-push-count"
+mkdir -p "$fail_bin"
+: > "$fail_count"
+cat > "$fail_bin/git" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = push ]; then
+    echo x >> "$fail_count"
+    echo 'remote: Permission denied' >&2
+    exit 128
+  fi
+done
+exec "$real_git" "\$@"
+EOF
+chmod +x "$fail_bin/git"
+before_fail=$(origin_head "$tmp/push-fail")
+if PATH="$fail_bin:$PATH" TOOL_SLUG=alpha SOURCE_DIR="$tmp/update-dist" \
+  SITE_DIR="$tmp/push-fail/work" bash "$tmp/publish.sh" >/dev/null 2>"$tmp/push-fail.stderr"; then
+  echo 'publish.sh unexpectedly succeeded on non-race push failure' >&2
+  exit 1
+fi
+test "$(wc -l < "$fail_count" | tr -d ' ')" = '1'
+test "$(origin_head "$tmp/push-fail")" = "$before_fail"
+grep -q 'did not advance' "$tmp/push-fail.stderr"
+
+# 17. Diverged or rewritten origin/master fails safely without resetting or force-pushing.
+seed_site_repo "$tmp/race-diverged"
+git clone -q --depth=1 "file://$tmp/race-diverged/origin.git" "$tmp/race-diverged/pub-alpha"
+git init -q -b master "$tmp/race-diverged/unrelated"
+git -C "$tmp/race-diverged/unrelated" config user.name 'test-user'
+git -C "$tmp/race-diverged/unrelated" config user.email 'test@example.com'
+printf '<html>rewritten</html>\n' > "$tmp/race-diverged/unrelated/index.html"
+git -C "$tmp/race-diverged/unrelated" add index.html
+git -C "$tmp/race-diverged/unrelated" commit -qm 'unrelated root'
+git -C "$tmp/race-diverged/unrelated" remote add origin "file://$tmp/race-diverged/origin.git"
+git -C "$tmp/race-diverged/unrelated" push -q --force origin master
+unrelated_sha=$(origin_head "$tmp/race-diverged")
+
+if TOOL_SLUG=alpha SOURCE_DIR="$tmp/update-dist" SITE_DIR="$tmp/race-diverged/pub-alpha" \
+  bash "$tmp/publish.sh" >/dev/null 2>"$tmp/race-diverged.stderr"; then
+  echo 'publish.sh unexpectedly retried across diverged/rewritten origin/master' >&2
+  exit 1
+fi
+test "$(origin_head "$tmp/race-diverged")" = "$unrelated_sha"
+grep -q 'diverged or was rewritten' "$tmp/race-diverged.stderr"
+
+# 18. Retry exhaustion fails cleanly after 5 attempts when origin keeps advancing
+# with disjoint commits, preserving all concurrent commits.
+seed_site_repo "$tmp/race-exhaust"
+git clone -q --depth=1 "file://$tmp/race-exhaust/origin.git" "$tmp/race-exhaust/pub-alpha"
+exhaust_bin="$tmp/exhaust-git-bin"
+exhaust_count="$tmp/exhaust-push-count"
+mkdir -p "$exhaust_bin"
+: > "$exhaust_count"
+cat > "$exhaust_bin/git" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = push ] && [ "\${EXHAUST_HOOK_ACTIVE:-1}" = 1 ]; then
+    n=\$(( \$(wc -l < "$exhaust_count") + 1 ))
+    echo "\$n" >> "$exhaust_count"
+    EXHAUST_HOOK_ACTIVE=0 bash -c '
+      printf "bump %s\n" "\$1" > "\$2/beta/docs/bump-\$1.txt"
+      "\$3" -C "\$2" add -- "beta/docs/bump-\$1.txt"
+      "\$3" -C "\$2" commit -qm "concurrent bump \$1"
+      "\$3" -C "\$2" push -q origin master
+    ' _ "\$n" "$tmp/race-exhaust/work" "$real_git"
+    break
+  fi
+done
+exec "$real_git" "\$@"
+EOF
+chmod +x "$exhaust_bin/git"
+
+if PATH="$exhaust_bin:$PATH" TOOL_SLUG=alpha SOURCE_DIR="$tmp/update-dist" \
+  SITE_DIR="$tmp/race-exhaust/pub-alpha" bash "$tmp/publish.sh" >/dev/null 2>"$tmp/race-exhaust.stderr"; then
+  echo 'publish.sh unexpectedly succeeded despite continuous concurrent pushes' >&2
+  exit 1
+fi
+test "$(wc -l < "$exhaust_count" | tr -d ' ')" = '5'
+grep -q 'after 5 attempts' "$tmp/race-exhaust.stderr"
+git clone -q "$tmp/race-exhaust/origin.git" "$tmp/race-exhaust/verify"
+for n in 1 2 3 4 5; do
+  test -f "$tmp/race-exhaust/verify/beta/docs/bump-${n}.txt"
+done
+grep -qx '<html>alpha old docs</html>' "$tmp/race-exhaust/verify/alpha/docs/index.html"
+
 echo 'docs-publish subtree replacement cases passed; scripts extracted from workflow'

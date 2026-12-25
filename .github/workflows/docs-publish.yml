@@ -166,23 +166,17 @@ jobs:
 
           parent_dir="$SITE_DIR/$TOOL_SLUG"
           target_dir="$parent_dir/docs"
-          if [ -L "$parent_dir" ] || { [ -e "$parent_dir" ] && [ ! -d "$parent_dir" ]; }; then
-            echo "::error::Target parent path must be a real directory: $TOOL_SLUG" >&2
-            exit 1
-          fi
-          if [ -L "$target_dir" ] || { [ -e "$target_dir" ] && [ ! -d "$target_dir" ]; }; then
-            echo "::error::Target docs path must be a real directory: $TOOL_SLUG/docs" >&2
-            exit 1
-          fi
 
-          mkdir -p -- "$target_dir"
-          rsync -rlp --checksum --delete --exclude='.git' -- "$SOURCE_DIR/" "$target_dir/"
-
-          git -C "$SITE_DIR" add -f -A -- "$TOOL_SLUG/docs"
-          if git -C "$SITE_DIR" diff --cached --quiet -- "$TOOL_SLUG/docs"; then
-            echo "No documentation changes to publish for $TOOL_SLUG/docs."
-            exit 0
-          fi
+          check_target_dirs() {
+            if [ -L "$parent_dir" ] || { [ -e "$parent_dir" ] && [ ! -d "$parent_dir" ]; }; then
+              echo "::error::Target parent path must be a real directory: $TOOL_SLUG" >&2
+              exit 1
+            fi
+            if [ -L "$target_dir" ] || { [ -e "$target_dir" ] && [ ! -d "$target_dir" ]; }; then
+              echo "::error::Target docs path must be a real directory: $TOOL_SLUG/docs" >&2
+              exit 1
+            fi
+          }
 
           git -C "$SITE_DIR" config user.name 'github-actions[bot]'
           git -C "$SITE_DIR" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -190,5 +184,58 @@ jobs:
           if [ -n "${SOURCE_SHA:-}" ]; then
             msg="docs(${TOOL_SLUG}): publish ${SOURCE_SHA:0:12}"
           fi
-          git -C "$SITE_DIR" commit -m "$msg" -- "$TOOL_SLUG/docs"
-          git -C "$SITE_DIR" push origin HEAD:master
+
+          max_attempts=5
+          attempt=1
+          base_sha="$(git -C "$SITE_DIR" rev-parse HEAD)"
+
+          while :; do
+            check_target_dirs
+
+            mkdir -p -- "$target_dir"
+            rsync -rlp --checksum --delete --exclude='.git' -- "$SOURCE_DIR/" "$target_dir/"
+
+            git -C "$SITE_DIR" add -f -A -- "$TOOL_SLUG/docs"
+            if git -C "$SITE_DIR" diff --cached --quiet -- "$TOOL_SLUG/docs"; then
+              echo "No documentation changes to publish for $TOOL_SLUG/docs."
+              exit 0
+            fi
+
+            git -C "$SITE_DIR" commit -m "$msg" -- "$TOOL_SLUG/docs"
+
+            if git -C "$SITE_DIR" push origin HEAD:master; then
+              exit 0
+            fi
+
+            echo "::warning::Push attempt ${attempt}/${max_attempts} for $TOOL_SLUG/docs failed; checking origin/master." >&2
+            if ! git -C "$SITE_DIR" fetch origin master; then
+              echo "::error::Failed to fetch origin master after push failure; aborting without retry." >&2
+              exit 1
+            fi
+
+            remote_sha="$(git -C "$SITE_DIR" rev-parse FETCH_HEAD)"
+            if [ "$remote_sha" = "$base_sha" ]; then
+              echo "::error::Push failed while origin/master did not advance ($base_sha); aborting without retry." >&2
+              exit 1
+            fi
+
+            if ! git -C "$SITE_DIR" merge-base --is-ancestor "$base_sha" "$remote_sha"; then
+              echo "::error::origin/master diverged or was rewritten (base $base_sha is not an ancestor of $remote_sha); aborting without retry." >&2
+              exit 1
+            fi
+
+            if [ -n "$(git -C "$SITE_DIR" log -n 1 --full-history --format=%H "${base_sha}..${remote_sha}" -- "$TOOL_SLUG/docs")" ]; then
+              echo "::error::Concurrent commit(s) between $base_sha and $remote_sha modified $TOOL_SLUG/docs; aborting safely without overwriting." >&2
+              exit 1
+            fi
+
+            if [ "$attempt" -ge "$max_attempts" ]; then
+              echo "::error::Failed to push $TOOL_SLUG/docs after ${max_attempts} attempts due to concurrent site updates." >&2
+              exit 1
+            fi
+
+            git -C "$SITE_DIR" reset --hard "$remote_sha"
+            base_sha="$remote_sha"
+            attempt=$((attempt + 1))
+            sleep 1
+          done
