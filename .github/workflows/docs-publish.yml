@@ -39,6 +39,27 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Validate tool slug
+        env:
+          TOOL_SLUG: ${{ inputs.tool_slug }}
+        run: |
+          set -euo pipefail
+          LC_ALL=C
+          if [ -z "${TOOL_SLUG:-}" ]; then
+            echo "::error::Invalid tool_slug: must not be empty." >&2
+            exit 1
+          fi
+          case "$TOOL_SLUG" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::Invalid tool_slug: must not contain newlines." >&2
+              exit 1
+              ;;
+          esac
+          if ! [[ "$TOOL_SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+            echo "::error::Invalid tool_slug '$TOOL_SLUG': must match ^[a-z0-9]+(-[a-z0-9]+)*$." >&2
+            exit 1
+          fi
+
       # Astro loads `docs-site/astro.config.mjs` through Vite, and Vite reads
       # the repo-ROOT `tsconfig.json` while doing so — a nearer
       # `docs-site/tsconfig.json` does not shadow it. When the root tsconfig
@@ -81,11 +102,93 @@ jobs:
       - run: npm run build
         working-directory: docs-site
 
-      - uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
+      - name: Verify built docs output
+        env:
+          SOURCE_DIR: docs-site/dist
+        run: |
+          set -euo pipefail
+          if [ -z "${SOURCE_DIR:-}" ] || [ -L "$SOURCE_DIR" ] || [ ! -d "$SOURCE_DIR" ]; then
+            echo "::error::Build output directory is missing or is a symlink: ${SOURCE_DIR:-}" >&2
+            exit 1
+          fi
+          if [ -z "$(find "$SOURCE_DIR" -type f -size +0c -print -quit)" ]; then
+            echo "::error::Build output directory contains no non-empty files: $SOURCE_DIR" >&2
+            exit 1
+          fi
+
+      - name: Checkout documentation site
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          personal_token: ${{ secrets.SITE_PAGES_TOKEN }}
-          external_repository: ${{ inputs.site_repo }}
-          publish_branch: master
-          publish_dir: docs-site/dist
-          destination_dir: ${{ inputs.tool_slug }}/docs
-          keep_files: true
+          repository: ${{ inputs.site_repo }}
+          ref: master
+          token: ${{ secrets.SITE_PAGES_TOKEN }}
+          path: .docs-publish-site
+          fetch-depth: 1
+
+      - name: Replace product docs subtree
+        env:
+          TOOL_SLUG: ${{ inputs.tool_slug }}
+          SOURCE_DIR: docs-site/dist
+          SITE_DIR: .docs-publish-site
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          LC_ALL=C
+
+          if [ -z "${TOOL_SLUG:-}" ]; then
+            echo "::error::Invalid tool_slug: must not be empty." >&2
+            exit 1
+          fi
+          case "$TOOL_SLUG" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::Invalid tool_slug: must not contain newlines." >&2
+              exit 1
+              ;;
+          esac
+          if ! [[ "$TOOL_SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+            echo "::error::Invalid tool_slug '$TOOL_SLUG': must match ^[a-z0-9]+(-[a-z0-9]+)*$." >&2
+            exit 1
+          fi
+
+          if [ -z "${SOURCE_DIR:-}" ] || [ -L "$SOURCE_DIR" ] || [ ! -d "$SOURCE_DIR" ]; then
+            echo "::error::Build output directory is missing or is a symlink: ${SOURCE_DIR:-}" >&2
+            exit 1
+          fi
+          if [ -z "$(find "$SOURCE_DIR" -type f -size +0c -print -quit)" ]; then
+            echo "::error::Build output directory contains no non-empty files: $SOURCE_DIR" >&2
+            exit 1
+          fi
+
+          if [ -z "${SITE_DIR:-}" ] || [ -L "$SITE_DIR" ] || [ ! -d "$SITE_DIR/.git" ]; then
+            echo "::error::Site repository checkout is missing or invalid: ${SITE_DIR:-}" >&2
+            exit 1
+          fi
+
+          parent_dir="$SITE_DIR/$TOOL_SLUG"
+          target_dir="$parent_dir/docs"
+          if [ -L "$parent_dir" ] || { [ -e "$parent_dir" ] && [ ! -d "$parent_dir" ]; }; then
+            echo "::error::Target parent path must be a real directory: $TOOL_SLUG" >&2
+            exit 1
+          fi
+          if [ -L "$target_dir" ] || { [ -e "$target_dir" ] && [ ! -d "$target_dir" ]; }; then
+            echo "::error::Target docs path must be a real directory: $TOOL_SLUG/docs" >&2
+            exit 1
+          fi
+
+          mkdir -p -- "$target_dir"
+          rsync -rlp --delete --exclude='.git' -- "$SOURCE_DIR/" "$target_dir/"
+
+          git -C "$SITE_DIR" add -A -- "$TOOL_SLUG/docs"
+          if git -C "$SITE_DIR" diff --cached --quiet -- "$TOOL_SLUG/docs"; then
+            echo "No documentation changes to publish for $TOOL_SLUG/docs."
+            exit 0
+          fi
+
+          git -C "$SITE_DIR" config user.name 'github-actions[bot]'
+          git -C "$SITE_DIR" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          msg="docs(${TOOL_SLUG}): publish docs"
+          if [ -n "${SOURCE_SHA:-}" ]; then
+            msg="docs(${TOOL_SLUG}): publish ${SOURCE_SHA:0:12}"
+          fi
+          git -C "$SITE_DIR" commit -m "$msg" -- "$TOOL_SLUG/docs"
+          git -C "$SITE_DIR" push origin HEAD:master

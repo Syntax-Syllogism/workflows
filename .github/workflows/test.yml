@@ -16,3 +16,5 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Run chooser decision cases
         run: bash tests/choose-runner/run-cases.sh
+      - name: Run docs-publish subtree replacement cases
+        run: bash tests/docs-publish/run-cases.sh

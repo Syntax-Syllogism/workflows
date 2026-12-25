@@ -22,7 +22,7 @@ jobs:
 
 | Input | Required | Meaning |
 | --- | --- | --- |
-| `tool_slug` | yes | Destination subpath. The site serves the published files at `<tool_slug>/docs`. |
+| `tool_slug` | yes | Destination subpath. Must match `^[a-z0-9]+(-[a-z0-9]+)*$` (single segment, lowercase ASCII letters/digits with optional single hyphens). The site serves the published files at `<tool_slug>/docs`. |
 | `public_repo` | yes | `owner/name` of the public tool repository. The workflow runs only in this repository. |
 | `site_repo` | yes | `owner/name` of the documentation site repository. |
 
@@ -36,15 +36,36 @@ passes it to the reusable workflow.
 | `SITE_PAGES_TOKEN` | Push access to `site_repo`; the caller's `GITHUB_TOKEN` cannot write to an external repository. |
 | `PACKAGES_READ_TOKEN` | Optional and unused since `workflows/v3`. The documentation theme installs from the public npm registry without credentials. |
 
-The workflow detects a root Yarn or npm lockfile and installs root dependencies
-when one is present. This supports repositories whose root TypeScript
-configuration extends an installed package. It then installs dependencies in
-`docs-site/`, builds the site, and publishes `docs-site/dist` to
-`<tool_slug>/docs` on the site's `master` branch, preserving other published
-files.
+## Execution and publishing guarantees
+
+1. The workflow validates `tool_slug` before installing dependencies or
+   building. Empty values, `.`, `..`, slashes, path traversal, whitespace,
+   newlines, leading or trailing hyphens, uppercase letters, and other invalid
+   characters fail immediately without touching `site_repo`.
+2. It detects a root Yarn or npm lockfile and installs root dependencies when
+   one is present. This supports repositories whose root TypeScript
+   configuration extends an installed package.
+3. It installs dependencies in `docs-site/` and runs `npm run build`.
+4. After the build succeeds, it verifies that `docs-site/dist` exists, is a
+   real directory (not a symlink), and contains at least one non-empty file.
+   Failed or empty builds stop before checking out or modifying `site_repo`.
+5. It checks out `site_repo`'s `master` branch using `SITE_PAGES_TOKEN`,
+   re-validates `tool_slug` and `docs-site/dist`, and verifies that neither
+   `<tool_slug>` nor `<tool_slug>/docs` is a symlink or non-directory.
+6. It replaces **only** `<tool_slug>/docs` using `rsync -rlp --delete
+   --exclude='.git'`, removing stale generated files inside that subtree
+   (such as old Pagefind assets, old hashed CSS, and deleted pages) without
+   affecting sibling landing pages, other products, or any path outside
+   `<tool_slug>/docs`.
+7. It stages and commits only `<tool_slug>/docs` with explicit pathspecs. If
+   the rebuilt subtree matches what is already published, no commit or push is
+   made.
 
 ## Versions
 
+- Current `master`: replaces only the validated `<tool_slug>/docs` subtree
+  after a successful non-empty build (using `actions/checkout` and
+  `rsync --delete` instead of `peaceiris/actions-gh-pages`).
 - `workflows/v3`: installs everything from the public npm registry. No
   GitHub Packages scope mapping and no packages token. Callers' lockfiles must
   resolve `@syntax-syllogism/docs-theme` from `registry.npmjs.org`.
